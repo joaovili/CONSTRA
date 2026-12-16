@@ -80,16 +80,34 @@ export function substituteExerciseInSession(
     }
   }
 
-  let doneIndex = 0
-  let pendingIndex = 0
-  const sets = session.sets.map((set) => {
+  // Renumeração: os novos índices são atribuídos em ordem crescente do setIndex
+  // antigo, com empates resolvidos pela posição original no array. Séries feitas
+  // recebem 1..D em X e séries pendentes recebem 1..P em Y; a ordem dos objetos
+  // no array de saída é preservada.
+  const nextIndexByArrayIndex = new Map<number, number>()
+  const assignIndexes = (entries: { set: SetEntry; arrayIndex: number }[]) => {
+    const ordered = [...entries].sort(
+      (a, b) => a.set.setIndex - b.set.setIndex || a.arrayIndex - b.arrayIndex,
+    )
+    ordered.forEach(({ arrayIndex }, position) => {
+      nextIndexByArrayIndex.set(arrayIndex, position + 1)
+    })
+  }
+  const doneEntries: { set: SetEntry; arrayIndex: number }[] = []
+  const pendingEntries: { set: SetEntry; arrayIndex: number }[] = []
+  session.sets.forEach((set, arrayIndex) => {
+    if (set.exerciseId !== fromExerciseId) return
+    if (set.done) doneEntries.push({ set, arrayIndex })
+    else pendingEntries.push({ set, arrayIndex })
+  })
+  assignIndexes(doneEntries)
+  assignIndexes(pendingEntries)
+
+  const sets = session.sets.map((set, index) => {
     if (set.exerciseId !== fromExerciseId) return set
-    if (set.done) {
-      doneIndex += 1
-      return { ...set, setIndex: doneIndex }
-    }
-    pendingIndex += 1
-    return { ...set, exerciseId: toExerciseId, setIndex: pendingIndex }
+    const setIndex = nextIndexByArrayIndex.get(index) ?? set.setIndex
+    if (set.done) return { ...set, setIndex }
+    return { ...set, exerciseId: toExerciseId, setIndex }
   })
 
   return { routineItems, sets }

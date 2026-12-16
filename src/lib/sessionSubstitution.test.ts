@@ -302,6 +302,45 @@ describe('substituteExerciseInSession', () => {
     ).toBeNull()
   })
 
+  it('keeps_done_sets_and_assigns_remaining_target_when_no_pending_sets', () => {
+    const x = item('X', 5)
+    const done = [
+      setEntry('X', 'd1', { done: true, setIndex: 1 }),
+      setEntry('X', 'd2', { done: true, setIndex: 2 }),
+      setEntry('X', 'd3', { done: true, setIndex: 3 }),
+    ]
+    const session = makeSession({ routineItems: [x], sets: done })
+
+    const patch = substituteExerciseInSession(session, 'X', 'Y')
+    expect(patch).toEqual({
+      routineItems: [
+        { ...x, targetSets: 3 },
+        { ...x, exerciseId: 'Y', targetSets: 2 },
+      ],
+      sets: done.map((set, i) => ({ ...set, setIndex: i + 1 })),
+    })
+    expect(session.routineItems).toEqual([x])
+  })
+
+  it('renumbers_sets_by_old_set_index_not_array_order', () => {
+    const x = item('X', 4)
+    const sets = [
+      setEntry('X', 'd2', { done: true, setIndex: 2 }),
+      setEntry('X', 'd1', { done: true, setIndex: 1 }),
+      setEntry('X', 'p2', { setIndex: 2 }),
+      setEntry('X', 'p1', { setIndex: 1 }),
+    ]
+    const session = makeSession({ routineItems: [x], sets })
+
+    const patch = substituteExerciseInSession(session, 'X', 'Y')
+    expect(patch?.sets).toEqual([
+      { ...sets[0], exerciseId: 'X', setIndex: 2 },
+      { ...sets[1], exerciseId: 'X', setIndex: 1 },
+      { ...sets[2], exerciseId: 'Y', setIndex: 2 },
+      { ...sets[3], exerciseId: 'Y', setIndex: 1 },
+    ])
+  })
+
   it('returns_null_for_finished_session', () => {
     const session = makeSession({
       routineItems: [item('X', 4)],

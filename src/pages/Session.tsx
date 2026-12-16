@@ -46,6 +46,7 @@ function SessionView({ session }: { session: WorkoutSession }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [notice, setNotice] = useState('')
+  const [substitutionError, setSubstitutionError] = useState('')
   const [infoEx, setInfoEx] = useState<Exercise | null>(null)
 
   useEffect(() => {
@@ -84,7 +85,7 @@ function SessionView({ session }: { session: WorkoutSession }) {
       weight: prev?.weight ?? 0,
       reps: prev?.reps ?? 10,
       done: false,
-      createdAt: Date.now(),
+      createdAt: nowMs(),
     }
   }
 
@@ -119,18 +120,20 @@ function SessionView({ session }: { session: WorkoutSession }) {
     setShowAdd(false)
     setQ('')
     setSubstituteForId(null)
+    setSubstitutionError('')
   }
 
   async function substituteExercise(fromExerciseId: string) {
     if (!substituteForId) return
     const patch = substituteExerciseInSession(session, fromExerciseId, substituteForId)
     if (!patch) {
-      setNotice('Não foi possível substituir este exercício.')
+      setSubstitutionError('Não foi possível substituir este exercício.')
       return
     }
     await db.sessions.update(session.id, { sets: patch.sets, routineItems: patch.routineItems })
     setCollapsed((c) => ({ ...c, [substituteForId]: false }))
     setNotice('')
+    setSubstitutionError('')
     closeAddPanel()
   }
 
@@ -389,6 +392,11 @@ function SessionView({ session }: { session: WorkoutSession }) {
             <p className="mb-2 font-bold">
               Substituir qual exercício por {substituteFor?.name ?? 'selecionado'}?
             </p>
+            {substitutionError && (
+              <p role="alert" className="mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-sm text-amber-300">
+                {substitutionError}
+              </p>
+            )}
             <div className="max-h-56 space-y-1 overflow-y-auto">
               {substitutionCandidates.map((candidate) => {
                 const exercise = exById.get(candidate.exerciseId)
@@ -413,7 +421,10 @@ function SessionView({ session }: { session: WorkoutSession }) {
             </div>
             <div className="mt-2 flex gap-2">
               <button
-                onClick={() => setSubstituteForId(null)}
+                onClick={() => {
+                  setSubstituteForId(null)
+                  setSubstitutionError('')
+                }}
                 className="flex-1 rounded-lg bg-zinc-800 py-2.5 text-sm font-bold text-zinc-200"
               >
                 Voltar para busca
@@ -449,7 +460,10 @@ function SessionView({ session }: { session: WorkoutSession }) {
                     </button>
                     {canSubstituteExercise(session, e.id) && (
                       <button
-                        onClick={() => setSubstituteForId(e.id)}
+                        onClick={() => {
+                          setSubstituteForId(e.id)
+                          setSubstitutionError('')
+                        }}
                         aria-label={`Substituir exercício por ${e.name}`}
                         className="rounded-lg bg-zinc-800 px-2.5 py-1.5 text-xs font-bold text-amber-300"
                       >
@@ -548,4 +562,8 @@ function SessionView({ session }: { session: WorkoutSession }) {
 function parseLocal(value: string): number | null {
   const t = new Date(value).getTime()
   return Number.isFinite(t) ? t : null
+}
+
+function nowMs() {
+  return Date.now()
 }
