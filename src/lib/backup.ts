@@ -11,7 +11,7 @@ import {
 
 const EQUIPMENT: Equipment[] = ['Barra', 'Haltere', 'Máquina', 'Cabo', 'Peso corporal', 'Kettlebell', 'Outro']
 
-const HEADER = ['rotina', 'exercicio', 'grupo_muscular', 'equipamento', 'unilateral', 'series', 'reps', 'obs']
+const HEADER = ['rotina', 'exercicio', 'id_exercicio', 'grupo_muscular', 'equipamento', 'unilateral', 'series', 'reps', 'obs']
 
 export interface ImportResult {
   routines: number
@@ -21,6 +21,24 @@ export interface ImportResult {
 function escapeCSV(value: unknown): string {
   const s = value == null ? '' : String(value)
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+// Caracteres que fazem Excel/Sheets interpretarem a célula como fórmula.
+const FORMULA_START = /^ *[=+\-@\t\r]/
+
+/** Prefixa com apóstrofo textos que começariam uma fórmula na planilha. */
+function sanitizeFormula(value: string): string {
+  return FORMULA_START.test(value) ? `'${value}` : value
+}
+
+/** Remove o apóstrofo protetor adicionado por `sanitizeFormula` no roundtrip. */
+function unescapeFormula(value: string): string {
+  return /^' *[=+\-@\t\r]/.test(value) ? value.slice(1) : value
+}
+
+/** Célula textual exportada: sanitiza fórmula e escapa aspas/quebras para CSV. */
+function textCSV(value: unknown): string {
+  return escapeCSV(sanitizeFormula(value == null ? '' : String(value)))
 }
 
 function normalizeHeader(s: string): string {
@@ -83,14 +101,15 @@ export async function exportRoutinesCSV(): Promise<string> {
       const ex = byId.get(item.exerciseId)
       lines.push(
         [
-          escapeCSV(routine.name),
-          escapeCSV(ex?.name ?? ''),
-          escapeCSV(ex?.muscleGroup ?? ''),
-          escapeCSV(ex?.equipment ?? ''),
+          textCSV(routine.name),
+          textCSV(ex?.name ?? ''),
+          escapeCSV(item.exerciseId),
+          textCSV(ex?.muscleGroup ?? ''),
+          textCSV(ex?.equipment ?? ''),
           ex?.unilateral ? 'sim' : 'nao',
           String(item.targetSets),
-          escapeCSV(item.targetReps),
-          escapeCSV(item.note ?? ''),
+          textCSV(item.targetReps),
+          textCSV(item.note ?? ''),
         ].join(','),
       )
     }
@@ -111,6 +130,7 @@ export async function importRoutinesCSV(text: string): Promise<ImportResult> {
   const iRoutine = header.indexOf('rotina')
   const iExercise = header.indexOf('exercicio')
   if (iRoutine < 0 || iExercise < 0) throw new Error('Cabeçalho inválido: faltam as colunas "rotina" e "exercicio"')
+  const iExerciseId = header.indexOf('id_exercicio')
   const iGroup = header.indexOf('grupo_muscular')
   const iEquipment = header.indexOf('equipamento')
   const iUnilateral = header.indexOf('unilateral')
@@ -119,11 +139,14 @@ export async function importRoutinesCSV(text: string): Promise<ImportResult> {
   const iNote = header.indexOf('obs')
 
   const cell = (r: string[], i: number) => (i >= 0 ? (r[i] ?? '').trim() : '')
+  // Campos textuais podem vir com o apóstrofo protetor de fórmula; removê-lo
+  // mantém o roundtrip e evita que ele vire parte do nome/observação.
+  const textCell = (r: string[], i: number) => unescapeFormula(cell(r, i))
 
   const groups = new Map<string, { name: string; rows: string[][] }>()
   for (const r of rows.slice(1)) {
-    const name = (r[iRoutine] ?? '').trim()
-    const exercise = (r[iExercise] ?? '').trim()
+    const name = textCell(r, iRoutine)
+    const exercise = textCell(r, iExercise)
     if (!name || !exercise) continue
     const key = name.toLowerCase()
     let group = groups.get(key)
@@ -136,10 +159,10 @@ export async function importRoutinesCSV(text: string): Promise<ImportResult> {
   if (groups.size === 0) throw new Error('Nenhuma ficha encontrada no CSV')
 
   // Antes de importar, recupera exercícios que existiam no histórico. As
-  // rotinas/treinos guardam só o `exerciseId`; casando a ordem dos itens com a
-  // ordem das linhas do CSV, reconstruímos id → nome e recriamos o exercício
-  // com o MESMO id. Assim histórico e rotinas religam sozinhos.
-  await recoverMissingExercises(groups, { iExercise, iGroup, iEquipment, iUnilateral })
+  // rotinas/treinos guardam só o `exerciseId`; a coluna `id_exercicio` do CSV
+  // reconstrói id → metadados e recria o exercício com o MESMO id. Assim
+  // histórico e rotinas religam sozinhos, mesmo com linhas reordenadas.
+  await recoverMissingExercises(groups, { iExercise, iGroup, iEquipment, iUnilateral, iExerciseId })
 
   let createdExercises = 0
   await db.transaction('rw', [db.exercises, db.routines], async () => {
@@ -162,12 +185,12 @@ export async function importRoutinesCSV(text: string): Promise<ImportResult> {
     for (const { name, rows: groupRows } of groups.values()) {
       const items: RoutineItem[] = []
       for (const r of groupRows) {
-        const exerciseName = (r[iExercise] ?? '').trim()
+        const exerciseName = textCell(r, iExercise)
         const exerciseKey = exerciseName.toLowerCase()
         let exercise = exerciseByName.get(exerciseKey)
         if (!exercise) {
-          const group = cell(r, iGroup)
-          const equipment = cell(r, iEquipment)
+          const group = textCell(r, iGroup)
+          const equipment = textCell(r, iEquipment)
           const unilateral = cell(r, iUnilateral).toLowerCase()
           exercise = {
             id: uid('ex_'),
@@ -182,11 +205,11 @@ export async function importRoutinesCSV(text: string): Promise<ImportResult> {
           createdExercises++
         }
         const sets = parseInt(cell(r, iSets), 10)
-        const note = cell(r, iNote)
+        const note = textCell(r, iNote)
         items.push({
           exerciseId: exercise.id,
           targetSets: Number.isFinite(sets) && sets > 0 ? sets : 3,
-          targetReps: cell(r, iReps),
+          targetReps: textCell(r, iReps),
           ...(note ? { note } : {}),
         })
       }
@@ -211,42 +234,36 @@ interface CsvColumns {
   iGroup: number
   iEquipment: number
   iUnilateral: number
+  iExerciseId: number
 }
 
 /**
  * Recria exercícios perdidos a partir do CSV, preservando o `id` original.
- * Monta `id → nome` casando os itens das rotinas (e a cópia congelada de cada
- * treino) com as linhas do CSV, na mesma ordem em que foram exportados.
+ * Monta `id → metadados` diretamente pela coluna `id_exercicio` de cada linha
+ * do CSV — sem depender da ordem/quantidade de itens das rotinas ou treinos.
+ * Se a coluna não existir (CSV legado), não tenta recuperar por posição.
  */
 async function recoverMissingExercises(
   groups: Map<string, { name: string; rows: string[][] }>,
   cols: CsvColumns,
 ): Promise<void> {
+  if (cols.iExerciseId < 0) return
   const cell = (r: string[], i: number) => (i >= 0 ? (r[i] ?? '').trim() : '')
+  const textCell = (r: string[], i: number) => unescapeFormula(cell(r, i))
   const recovered = new Map<string, { name: string; group: string; equipment: string; unilateral: string }>()
 
-  const collect = (items: { exerciseId: string }[], csvRows: string[][]) => {
-    const n = Math.min(items.length, csvRows.length)
-    for (let i = 0; i < n; i++) {
-      const id = items[i].exerciseId
-      const name = cell(csvRows[i], cols.iExercise)
+  for (const { rows: csvRows } of groups.values()) {
+    for (const row of csvRows) {
+      const id = cell(row, cols.iExerciseId)
+      const name = textCell(row, cols.iExercise)
       if (!id || !name || recovered.has(id)) continue
       recovered.set(id, {
         name,
-        group: cell(csvRows[i], cols.iGroup),
-        equipment: cell(csvRows[i], cols.iEquipment),
-        unilateral: cell(csvRows[i], cols.iUnilateral),
+        group: textCell(row, cols.iGroup),
+        equipment: textCell(row, cols.iEquipment),
+        unilateral: cell(row, cols.iUnilateral),
       })
     }
-  }
-
-  for (const { name, rows: csvRows } of groups.values()) {
-    const routine = await db.routines.where('name').equals(name).first()
-    if (routine) collect(routine.items, csvRows)
-  }
-  for (const s of await db.sessions.toArray()) {
-    const group = s.routineName ? groups.get(s.routineName.trim().toLowerCase()) : undefined
-    if (group && s.routineItems?.length) collect(s.routineItems, group.rows)
   }
   if (recovered.size === 0) return
 
