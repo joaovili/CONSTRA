@@ -36,7 +36,9 @@ export default function Home() {
   const currentPlaceId = settings?.currentPlaceId ?? places[0]?.id
   const placeName = useMemo(() => new Map(places.map((p) => [p.id, p.name])), [places])
   const [seeding, setSeeding] = useState(true)
-  const [flash, setFlash] = useState<string | null>(null)
+  const [flash, setFlash] = useState<string | null>(
+    () => (location.state as { flash?: string } | null)?.flash ?? null,
+  )
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null)
   const [dragId, setDragId] = useState<string | null>(null)
   const [dragOrder, setDragOrder] = useState<string[] | null>(null)
@@ -120,7 +122,6 @@ export default function Home() {
   useEffect(() => {
     const state = location.state as { flash?: string } | null
     if (state?.flash) {
-      setFlash(state.flash)
       navigate(location.pathname, { replace: true, state: null })
     }
   }, [location, navigate])

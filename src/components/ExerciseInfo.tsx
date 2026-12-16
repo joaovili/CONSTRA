@@ -13,20 +13,22 @@ interface Props {
 export default function ExerciseInfo({ exercise, onClose }: Props) {
   const [media, setMedia] = useState<{ id: string; patch: Partial<Exercise> } | null>(null)
   const [failedFor, setFailedFor] = useState<string | null>(null)
-  const [loadingMedia, setLoadingMedia] = useState(false)
+  const [settledFor, setSettledFor] = useState<string | null>(null)
 
   const localId = exercise?.id
   const ascendId = exercise?.ascendId
   const hasGif = Boolean(exercise?.gifUrl)
   const isAscendGif = exercise?.gifSource === 'ascend'
   const ex = exercise && media?.id === exercise.id ? { ...exercise, ...media.patch } : exercise
+  const needsAscendFetch = Boolean(ascendId && localId && !(hasGif && !isAscendGif))
+  const loadingMedia =
+    needsAscendFetch && media?.id !== localId && settledFor !== localId
 
   // Sem GIF de 360p no catálogo, busca o de 180p na AscendAPI (URL rotaciona
   // semanalmente). Offline, usa o que já está salvo.
   useEffect(() => {
     if (!ascendId || !localId || (hasGif && !isAscendGif)) return
     let alive = true
-    setLoadingMedia(true)
     getAscendExercise(ascendId)
       .then((full) => {
         if (!alive || !full?.gifUrl) return
@@ -38,7 +40,7 @@ export default function ExerciseInfo({ exercise, onClose }: Props) {
         // Sem rede: mantém a mídia salva localmente.
       })
       .finally(() => {
-        if (alive) setLoadingMedia(false)
+        if (alive) setSettledFor(localId)
       })
     return () => {
       alive = false

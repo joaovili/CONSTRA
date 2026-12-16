@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { db } from '../lib/db'
 import { matchesExercise } from '../lib/search'
@@ -32,7 +32,7 @@ function RoutineEditor({ routine }: { routine?: Routine }) {
 
   function applyItems(next: RoutineItem[]) {
     setItems(next)
-    if (routine) void db.routines.update(routine.id, { items: next, updatedAt: Date.now() })
+    if (routine) void db.routines.update(routine.id, { items: next, updatedAt: nowMs() })
   }
 
   function addExercise(exerciseId: string) {
@@ -211,10 +211,12 @@ function RoutineEditor({ routine }: { routine?: Routine }) {
 /** Input de séries que permite limpar o campo antes de digitar o valor. */
 function SetsInput({ value, onCommit }: { value: number; onCommit: (n: number) => void }) {
   const [text, setText] = useState(String(value))
+  const [syncedValue, setSyncedValue] = useState(value)
 
-  useEffect(() => {
+  if (value !== syncedValue) {
+    setSyncedValue(value)
     setText(String(value))
-  }, [value])
+  }
 
   return (
     <input
@@ -232,4 +234,8 @@ function SetsInput({ value, onCommit }: { value: number; onCommit: (n: number) =
       className="min-h-[44px] w-full rounded-lg bg-zinc-950 px-2"
     />
   )
+}
+
+function nowMs() {
+  return Date.now()
 }

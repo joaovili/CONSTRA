@@ -12,12 +12,13 @@ export default function Cardio() {
   const location = useLocation()
   const sessions = useLiveQuery(() => db.cardio.orderBy('startedAt').reverse().toArray())
   const [pendingDelete, setPendingDelete] = useState<CardioSession | null>(null)
-  const [flash, setFlash] = useState<string | null>(null)
+  const [flash, setFlash] = useState<string | null>(
+    () => (location.state as { flash?: string } | null)?.flash ?? null,
+  )
 
   useEffect(() => {
     const state = location.state as { flash?: string } | null
     if (state?.flash) {
-      setFlash(state.flash)
       navigate(location.pathname, { replace: true, state: null })
     }
   }, [location, navigate])

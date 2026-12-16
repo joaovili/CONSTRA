@@ -33,7 +33,7 @@ function CardioForm({ session }: { session?: CardioSession }) {
 
   const [kind, setKind] = useState<ActivityKind>(session?.kind ?? 'Corrida')
   const [trainingType, setTrainingType] = useState(session?.trainingType ?? 'Livre')
-  const [startedAt, setStartedAt] = useState(toLocalInput(session?.startedAt ?? Date.now()))
+  const [startedAt, setStartedAt] = useState(() => toLocalInput(session?.startedAt ?? nowMs()))
   const [duration, setDuration] = useState(session?.durationMin ? String(session.durationMin) : '')
   const [distance, setDistance] = useState(session?.distanceKm ? String(session.distanceKm) : '')
   const [calories, setCalories] = useState(session?.calories ? String(session.calories) : '')
@@ -305,4 +305,8 @@ function ScaleRow({
 function parseNum(value: string): number | undefined {
   const n = Number(value.replace(',', '.'))
   return value.trim() !== '' && Number.isFinite(n) ? n : undefined
+}
+
+function nowMs() {
+  return Date.now()
 }
