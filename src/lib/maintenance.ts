@@ -1,5 +1,7 @@
 import { db } from './db'
-import type { Exercise, Routine, RoutineItem } from './types'
+import type { Exercise, RoutineItem, SetEntry } from './types'
+
+const LEGACY_REMAP_KEY = 'ascend-legacy-exercise-remap-v1'
 
 let repairPromise: Promise<void> | null = null
 
@@ -9,70 +11,85 @@ export function repairData(): Promise<void> {
   return repairPromise
 }
 
-const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ')
+function normalizeAscendMatchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ')
+}
+
+function exerciseMatchKey(exercise: Exercise): string {
+  return `${normalizeAscendMatchText(exercise.name)}|${exercise.muscleGroup}|${exercise.equipment}`
+}
+
+function remapItems(items: RoutineItem[], remap: Map<string, string>): RoutineItem[] {
+  let changed = false
+  const mapped = items.map((item) => {
+    const to = remap.get(item.exerciseId)
+    if (!to || to === item.exerciseId) return item
+    changed = true
+    return { ...item, exerciseId: to }
+  })
+  return changed ? mapped : items
+}
+
+function remapSets(sets: SetEntry[], remap: Map<string, string>): SetEntry[] {
+  let changed = false
+  const mapped = sets.map((item) => {
+    const to = remap.get(item.exerciseId)
+    if (!to || to === item.exerciseId) return item
+    changed = true
+    return { ...item, exerciseId: to }
+  })
+  return changed ? mapped : sets
+}
 
 async function runRepair(): Promise<void> {
   await db.transaction('rw', [db.exercises, db.routines, db.sessions, db.meta], async () => {
-    // Migração: a base de exercícios passa a ser a AscendAPI (empacotada no
-    // app). Remove os que não são dela (lista semeada e os criados por você).
-    // Só roda depois que a base Ascend já está carregada. Roda 1x.
-    if (!(await db.meta.get('base-ascend-purge'))) {
-      const ascend = await db.exercises.filter((e) => e.source === 'ascend').count()
-      if (ascend > 0) {
-        const toDelete = (await db.exercises.toArray()).filter((e) => e.source !== 'ascend').map((e) => e.id)
-        if (toDelete.length > 0) await db.exercises.bulkDelete(toDelete)
+    if (!(await db.meta.get(LEGACY_REMAP_KEY))) {
+      const exercises = await db.exercises.toArray()
+      const ascendByKey = new Map<string, Exercise[]>()
+      for (const exercise of exercises) {
+        if (exercise.source !== 'ascend') continue
+        const key = exerciseMatchKey(exercise)
+        const candidates = ascendByKey.get(key)
+        if (candidates) candidates.push(exercise)
+        else ascendByKey.set(key, [exercise])
       }
-      await db.meta.delete('ascend-sync')
-      await db.meta.put({ id: 'base-ascend-purge', at: Date.now() })
+
+      const remap = new Map<string, string>()
+      const toDelete: string[] = []
+      for (const exercise of exercises) {
+        if (exercise.builtin !== true || exercise.source === 'ascend') continue
+        const candidates = ascendByKey.get(exerciseMatchKey(exercise)) ?? []
+        if (candidates.length !== 1) continue
+        remap.set(exercise.id, candidates[0].id)
+        toDelete.push(exercise.id)
+      }
+
+      if (remap.size > 0) {
+        for (const routine of await db.routines.toArray()) {
+          const items = remapItems(routine.items, remap)
+          if (items !== routine.items) await db.routines.update(routine.id, { items })
+        }
+        for (const session of await db.sessions.toArray()) {
+          const sets = remapSets(session.sets, remap)
+          const routineItems = session.routineItems ? remapItems(session.routineItems, remap) : undefined
+          if (sets === session.sets && routineItems === session.routineItems) continue
+          await db.sessions.update(session.id, {
+            ...(sets !== session.sets ? { sets } : {}),
+            ...(routineItems !== undefined && routineItems !== session.routineItems ? { routineItems } : {}),
+          })
+        }
+        await db.exercises.bulkDelete(toDelete)
+      }
+
+      await db.meta.put({ id: LEGACY_REMAP_KEY, at: Date.now() })
     }
 
     if (await db.meta.get('repair-v2')) return
-
-    // A base Ascend tem variações homônimas legítimas: não entra no dedupe por nome.
-    const exercises = (await db.exercises.toArray()).filter((e) => e.source !== 'ascend')
-    const byKey = new Map<string, Exercise[]>()
-    for (const e of exercises) {
-      const key = `${e.muscleGroup}|${norm(e.name)}`
-      const list = byKey.get(key)
-      if (list) list.push(e)
-      else byKey.set(key, [e])
-    }
-
-    const remap = new Map<string, string>()
-    const toDelete: string[] = []
-    for (const list of byKey.values()) {
-      if (list.length < 2) continue
-      list.sort(
-        (a, b) =>
-          Number(b.builtin ? 1 : 0) - Number(a.builtin ? 1 : 0) ||
-          a.createdAt - b.createdAt ||
-          a.id.localeCompare(b.id),
-      )
-      for (const dup of list.slice(1)) {
-        remap.set(dup.id, list[0].id)
-        toDelete.push(dup.id)
-      }
-    }
-
-    if (toDelete.length > 0) {
-      for (const r of await db.routines.toArray()) {
-        const items = mergeItems(r, remap)
-        if (items !== r.items) await db.routines.update(r.id, { items, updatedAt: Date.now() })
-      }
-      for (const s of await db.sessions.toArray()) {
-        let changed = false
-        const sets = s.sets.map((st) => {
-          const to = remap.get(st.exerciseId)
-          if (to && to !== st.exerciseId) {
-            changed = true
-            return { ...st, exerciseId: to }
-          }
-          return st
-        })
-        if (changed) await db.sessions.update(s.id, { sets })
-      }
-      await db.exercises.bulkDelete(toDelete)
-    }
 
     // O usuário deve começar sem rotinas: remove os templates embutidos que
     // vinham semeados em versões anteriores (rotinas criadas por ele ficam).
@@ -88,22 +105,4 @@ async function runRepair(): Promise<void> {
 
     await db.meta.put({ id: 'repair-v2', at: Date.now() })
   })
-}
-
-/** Remapeia exercícios duplicados e remove itens repetidos na mesma rotina. */
-function mergeItems(r: Routine, remap: Map<string, string>): RoutineItem[] {
-  const out: RoutineItem[] = []
-  const seen = new Set<string>()
-  let changed = false
-  for (const it of r.items) {
-    const id = remap.get(it.exerciseId) ?? it.exerciseId
-    if (id !== it.exerciseId) changed = true
-    if (seen.has(id)) {
-      changed = true
-      continue
-    }
-    seen.add(id)
-    out.push(id === it.exerciseId ? it : { ...it, exerciseId: id })
-  }
-  return changed ? out : r.items
 }
