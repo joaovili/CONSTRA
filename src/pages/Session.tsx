@@ -11,6 +11,11 @@ import { toLocalInput } from '../lib/datetime'
 import { sortPlaces } from '../lib/places'
 import { matchesExercise } from '../lib/search'
 import { getOpenSession } from '../lib/sessions'
+import {
+  canSubstituteExercise,
+  getSubstitutionCandidates,
+  substituteExerciseInSession,
+} from '../lib/sessionSubstitution'
 import { detectPR, lastLoad, suggestNext, type PRInfo } from '../lib/stats'
 import { SET_KIND_LABEL, uid, type Exercise, type SetEntry, type SetKind, type WorkoutSession } from '../lib/types'
 
@@ -37,6 +42,7 @@ function SessionView({ session }: { session: WorkoutSession }) {
 
   const [q, setQ] = useState('')
   const [showAdd, setShowAdd] = useState(false)
+  const [substituteForId, setSubstituteForId] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [notice, setNotice] = useState('')
@@ -104,14 +110,33 @@ function SessionView({ session }: { session: WorkoutSession }) {
   }
 
   async function addExerciseToSession(exerciseId: string) {
-    setShowAdd(false)
-    setQ('')
+    closeAddPanel()
     setCollapsed((c) => ({ ...c, [exerciseId]: false }))
     await persistSets([...session.sets, blankSet(exerciseId, setsOf(exerciseId).length + 1)])
   }
 
+  function closeAddPanel() {
+    setShowAdd(false)
+    setQ('')
+    setSubstituteForId(null)
+  }
+
+  async function substituteExercise(fromExerciseId: string) {
+    if (!substituteForId) return
+    const patch = substituteExerciseInSession(session, fromExerciseId, substituteForId)
+    if (!patch) {
+      setNotice('Não foi possível substituir este exercício.')
+      return
+    }
+    await db.sessions.update(session.id, { sets: patch.sets, routineItems: patch.routineItems })
+    setCollapsed((c) => ({ ...c, [substituteForId]: false }))
+    setNotice('')
+    closeAddPanel()
+  }
+
   async function finish() {
-    await db.sessions.update(session.id, { finishedAt: Date.now() })
+    closeAddPanel()
+    await db.sessions.update(session.id, { finishedAt: new Date().getTime() })
   }
 
   async function reopen() {
@@ -149,6 +174,8 @@ function SessionView({ session }: { session: WorkoutSession }) {
   const filteredExercises = exercises
     .filter((e) => matchesExercise(e, q))
     .slice(0, 15)
+  const substitutionCandidates = getSubstitutionCandidates(session)
+  const substituteFor = substituteForId ? exById.get(substituteForId) : undefined
 
   return (
     <div className="space-y-4">
@@ -355,8 +382,47 @@ function SessionView({ session }: { session: WorkoutSession }) {
             onClick={() => setShowAdd(true)}
             className="flex w-full items-center justify-center gap-1 rounded-xl bg-zinc-800 py-3 text-sm font-bold"
           >
-            <Plus className="size-4" /> Adicionar exercício na sessão
+            <Plus className="size-4" /> Adicionar ou substituir exercício
           </button>
+        ) : substituteForId ? (
+          <div>
+            <p className="mb-2 font-bold">
+              Substituir qual exercício por {substituteFor?.name ?? 'selecionado'}?
+            </p>
+            <div className="max-h-56 space-y-1 overflow-y-auto">
+              {substitutionCandidates.map((candidate) => {
+                const exercise = exById.get(candidate.exerciseId)
+                return (
+                  <button
+                    key={candidate.exerciseId}
+                    onClick={() => void substituteExercise(candidate.exerciseId)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg bg-zinc-950 px-3 py-2.5 text-left text-sm"
+                  >
+                    <span className="min-w-0 truncate">{exercise?.name ?? 'Exercício removido'}</span>
+                    <span className="shrink-0 text-xs text-zinc-400">
+                      {candidate.doneSets}/{candidate.targetSets} feitas
+                    </span>
+                  </button>
+                )
+              })}
+              {substitutionCandidates.length === 0 && (
+                <p className="rounded-lg border border-dashed border-zinc-800 p-3 text-center text-sm text-zinc-500">
+                  Nenhum exercício planejado restante para substituir.
+                </p>
+              )}
+            </div>
+            <div className="mt-2 flex gap-2">
+              <button
+                onClick={() => setSubstituteForId(null)}
+                className="flex-1 rounded-lg bg-zinc-800 py-2.5 text-sm font-bold text-zinc-200"
+              >
+                Voltar para busca
+              </button>
+              <button onClick={closeAddPanel} className="rounded-lg px-3 py-2.5 text-sm text-zinc-500">
+                Fechar
+              </button>
+            </div>
+          </div>
         ) : (
           <div>
             <input
@@ -368,19 +434,33 @@ function SessionView({ session }: { session: WorkoutSession }) {
             />
             <div className="mt-2 max-h-56 space-y-1 overflow-y-auto">
               {filteredExercises.map((e) => (
-                <button
+                <div
                   key={e.id}
-                  onClick={() => addExerciseToSession(e.id)}
-                  className="flex w-full justify-between rounded-lg bg-zinc-950 px-3 py-2.5 text-left text-sm"
+                  className="flex items-center gap-2 rounded-lg bg-zinc-950 px-3 py-2.5 text-sm"
                 >
-                  <span>{e.name}</span>
-                  <span className="inline-flex items-center gap-0.5 text-lime-300">
-                    <Plus className="size-4" /> Add
-                  </span>
-                </button>
+                  <span className="min-w-0 flex-1 truncate">{e.name}</span>
+                  <div className="flex shrink-0 gap-1">
+                    <button
+                      onClick={() => void addExerciseToSession(e.id)}
+                      aria-label={`Adicionar ${e.name} à sessão`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 px-2.5 py-1.5 text-xs font-bold text-lime-300"
+                    >
+                      <Plus className="size-3.5" /> Adicionar
+                    </button>
+                    {canSubstituteExercise(session, e.id) && (
+                      <button
+                        onClick={() => setSubstituteForId(e.id)}
+                        aria-label={`Substituir exercício por ${e.name}`}
+                        className="rounded-lg bg-zinc-800 px-2.5 py-1.5 text-xs font-bold text-amber-300"
+                      >
+                        Substituir
+                      </button>
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
-            <button onClick={() => setShowAdd(false)} className="mt-2 w-full text-sm text-zinc-500">
+            <button onClick={closeAddPanel} className="mt-2 w-full text-sm text-zinc-500">
               Fechar
             </button>
           </div>
